@@ -2601,3 +2601,34 @@ html, body {
     font-size: 13px;
     color: #9ca3af;
 }
+
+/* ==========================================================================
+   OTIMIZACOES DE PERFORMANCE & LAYOUT COMPACTO PARA TV
+   ========================================================================== */
+.hero-banner.hero-compact {
+    height: 22vh;
+    min-height: 195px;
+    max-height: 225px;
+    padding: 6px 56px 10px 56px;
+}
+
+.hero-banner.hero-compact .hero-title {
+    font-size: 32px;
+    margin-bottom: 4px;
+}
+
+.hero-banner.hero-compact .hero-synopsis {
+    display: none;
+}
+
+.hero-banner.hero-compact .hero-btn {
+    padding: 8px 18px;
+}
+
+.category-row.row-poster-height {
+    min-height: 365px;
+}
+
+.category-row.row-live-height {
+    min-height: 252px;
+}

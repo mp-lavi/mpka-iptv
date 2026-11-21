@@ -143,7 +143,12 @@
         catGridPage: 0,
         catGridZone: 'grid', // 'back' | 'grid' | 'footer'
         catGridIndex: 0,
-        catGridFooterIndex: 1 // 0 = prev, 1 = next
+        catGridFooterIndex: 1, // 0 = prev, 1 = next
+
+        // Otimizacoes de performance (Cache, Debounce, O(1) Focus)
+        groupedCache: {},
+        heroDebounceTimer: null,
+        lastScrolledRow: -1
     };
 
     // Referências DOM
@@ -974,6 +979,8 @@
     function resetSectionsCache() {
         state.sectionCache = { live: [], movies: [], series: [] };
         state.sectionLoaded = { live: false, movies: false, series: false };
+        state.groupedCache = {};
+        state.lastScrolledRow = -1;
     }
 
     function distributeItemsIntoSections(items) {
@@ -1058,11 +1065,20 @@
     }
 
     function buildCategoriesForActiveTab(preserveFocus = false) {
-        const categories = [];
+        let categories = [];
         const tab = state.activeTab;
         const p = getActiveProfile();
 
-        if (tab === 'home') {
+        const heroEl = document.getElementById('hero-banner');
+        if (heroEl) {
+            heroEl.classList.toggle('hero-compact', tab === 'live' || tab === 'movies' || tab === 'series');
+        }
+        state.lastScrolledRow = -1;
+
+        const cacheKey = `${tab}:${p ? p.id : 'admin'}:${state.parentalUnlocked ? 'u' : 'l'}`;
+        if ((tab === 'live' || tab === 'movies' || tab === 'series') && state.groupedCache[cacheKey]) {
+            categories = state.groupedCache[cacheKey];
+        } else if (tab === 'home') {
             const safeHistory = state.history.filter(h => isItemAllowedByProfile(h) && !isChannelLockedByParental(h));
             const fallbackHome = [
                 ...(p.allowMovies !== false ? state.sectionCache.movies.filter(m => isItemAllowedByProfile(m) && !isChannelLockedByParental(m)).slice(0, 6) : []),
@@ -1159,6 +1175,9 @@
             if (searchLive.length > 0) categories.push({ kicker: 'RESULTADOS', title: 'Canais Ao Vivo Encontrados', allItems: searchLive, items: searchLive.slice(0, ROW_PREVIEW_LIMIT) });
         }
 
+        if (tab === 'live' || tab === 'movies' || tab === 'series') {
+            state.groupedCache[cacheKey] = categories;
+        }
         state.categories = categories;
         if (!preserveFocus) {
             state.colIndices = categories.map(() => 0);
@@ -1254,7 +1273,7 @@
             : '';
 
         const mediaHtml = channel.logo
-            ? `<img class="card-poster-img" loading="lazy" src="${escapeHtml(channel.logo)}" alt="${escapeHtml(channel.name)}"
+            ? `<img class="card-poster-img" loading="lazy" decoding="async" src="${escapeHtml(channel.logo)}" alt="${escapeHtml(channel.name)}"
                     onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
                <div class="card-fallback-art" style="display:none;">
                    <div class="card-Avatar">${initials}</div>
@@ -1297,8 +1316,56 @@
         trackEl.appendChild(frag);
     }
 
+    function populateRowTrack(rIndex) {
+        const cat = state.categories[rIndex];
+        const trackEl = document.getElementById(`row-track-${rIndex}`);
+        if (!cat || !trackEl || trackEl.children.length > 0) return;
+
+        const totalCount = (cat.allItems && cat.allItems.length) ? cat.allItems.length : cat.items.length;
+        const frag = document.createDocumentFragment();
+        const initialCount = Math.min(cat.items.length, INITIAL_CARDS_PER_ROW);
+        for (let cIndex = 0; cIndex < initialCount; cIndex++) {
+            frag.appendChild(createCardElement(cat.items[cIndex], rIndex, cIndex));
+        }
+        if (totalCount > cat.items.length) {
+            const isLiveRow = cat.items[0] && cat.items[0].section === 'live';
+            const seeMoreEl = document.createElement('article');
+            seeMoreEl.className = `channel-card card-see-more ${isLiveRow ? 'card-live' : 'card-poster'}`;
+            seeMoreEl.id = `card-${rIndex}-${cat.items.length}`;
+            seeMoreEl.dataset.rowIndex = rIndex;
+            seeMoreEl.dataset.colIndex = cat.items.length;
+            seeMoreEl.dataset.seeMore = 'true';
+            seeMoreEl.innerHTML = `
+                <div class="see-more-plus">+</div>
+                <div class="see-more-title">Ver Mais</div>
+                <div class="see-more-count">Ver todos os ${totalCount} itens</div>
+            `;
+            frag.appendChild(seeMoreEl);
+        }
+        trackEl.appendChild(frag);
+    }
+
+    function updateVisibleRowWindow(centerRow) {
+        const minRow = Math.max(0, centerRow - 1);
+        const maxRow = Math.min(state.categories.length - 1, centerRow + 4);
+        const rowEls = dom.rowsWrapper.children;
+        for (let i = 0; i < rowEls.length; i++) {
+            const trackEl = document.getElementById(`row-track-${i}`);
+            if (!trackEl) continue;
+            if (i >= minRow && i <= maxRow) {
+                if (trackEl.children.length === 0) {
+                    populateRowTrack(i);
+                }
+            } else if (Math.abs(i - centerRow) > 5 && trackEl.children.length > 0) {
+                trackEl.innerHTML = '';
+            }
+        }
+    }
+
     function renderCatalogRows() {
         dom.rowsWrapper.innerHTML = '';
+        dom.rowsWrapper.style.transform = 'translate3d(0, 0, 0)';
+        state.lastScrolledRow = -1;
 
         if (state.categories.length === 0) {
             dom.rowsWrapper.innerHTML = `
@@ -1312,8 +1379,9 @@
         const frag = document.createDocumentFragment();
 
         state.categories.forEach((cat, rIndex) => {
+            const isLiveRow = cat.items[0] && cat.items[0].section === 'live';
             const rowEl = document.createElement('section');
-            rowEl.className = 'category-row';
+            rowEl.className = `category-row ${isLiveRow ? 'row-live-height' : 'row-poster-height'}`;
             rowEl.dataset.rowIndex = rIndex;
 
             const totalCount = (cat.allItems && cat.allItems.length) ? cat.allItems.length : cat.items.length;
@@ -1347,27 +1415,6 @@
             trackEl.className = 'row-track';
             trackEl.id = `row-track-${rIndex}`;
 
-            const initialCount = Math.min(cat.items.length, INITIAL_CARDS_PER_ROW);
-            for (let cIndex = 0; cIndex < initialCount; cIndex++) {
-                trackEl.appendChild(createCardElement(cat.items[cIndex], rIndex, cIndex));
-            }
-
-            if (totalCount > cat.items.length) {
-                const isLiveRow = cat.items[0] && cat.items[0].section === 'live';
-                const seeMoreEl = document.createElement('article');
-                seeMoreEl.className = `channel-card card-see-more ${isLiveRow ? 'card-live' : 'card-poster'}`;
-                seeMoreEl.id = `card-${rIndex}-${cat.items.length}`;
-                seeMoreEl.dataset.rowIndex = rIndex;
-                seeMoreEl.dataset.colIndex = cat.items.length;
-                seeMoreEl.dataset.seeMore = 'true';
-                seeMoreEl.innerHTML = `
-                    <div class="see-more-plus">+</div>
-                    <div class="see-more-title">Ver Mais</div>
-                    <div class="see-more-count">Ver todos os ${totalCount} itens</div>
-                `;
-                trackEl.appendChild(seeMoreEl);
-            }
-
             viewportEl.appendChild(trackEl);
             rowEl.appendChild(headerEl);
             rowEl.appendChild(viewportEl);
@@ -1375,6 +1422,7 @@
         });
 
         dom.rowsWrapper.appendChild(frag);
+        updateVisibleRowWindow(state.rowIndex || 0);
     }
 
     /**
@@ -1535,22 +1583,39 @@
             const r = clamp(state.rowIndex, 0, state.categories.length - 1);
             state.rowIndex = r;
 
-            // Atualiza pílula ativa na barra de categorias
-            const pills = Array.from(dom.categoryJumpBar.querySelectorAll('.cat-pill'));
-            pills.forEach((p, idx) => p.classList.toggle('active', idx === r));
+            updateVisibleRowWindow(r);
 
-            const items = state.categories[r].items;
-            const c = clamp(state.colIndices[r] || 0, 0, items.length - 1);
+            // Atualiza pilula ativa na barra de categorias apenas quando muda de linha
+            if (state.lastScrolledRow !== r) {
+                const pills = dom.categoryJumpBar ? dom.categoryJumpBar.children : [];
+                for (let i = 0; i < pills.length; i++) {
+                    pills[i].classList.toggle('active', i === r);
+                }
+            }
+
+            const cat = state.categories[r];
+            const items = cat.items;
+            const totalRowCount = (cat.allItems && cat.allItems.length) ? cat.allItems.length : items.length;
+            const hasSeeMore = totalRowCount > items.length;
+            const maxColIdx = items.length - 1 + (hasSeeMore ? 1 : 0);
+            const c = clamp(state.colIndices[r] || 0, 0, Math.max(0, maxColIdx));
             state.colIndices[r] = c;
 
             const cardEl = document.getElementById(`card-${r}-${c}`);
             if (cardEl) cardEl.classList.add('focused');
 
-            const focusedChannel = items[c];
+            const focusedChannel = items[Math.min(c, items.length - 1)];
             state.activeChannel = focusedChannel;
-            updateHeroBanner(focusedChannel, c);
+            scheduleHeroBannerUpdate(focusedChannel, c);
             scrollCatalogToActiveItem(r, c);
         }
+    }
+
+    function scheduleHeroBannerUpdate(channel, colIdx = 0) {
+        if (state.heroDebounceTimer) clearTimeout(state.heroDebounceTimer);
+        state.heroDebounceTimer = setTimeout(() => {
+            updateHeroBanner(channel, colIdx);
+        }, 130);
     }
 
     function updateHeroBanner(channel, colIdx = 0) {
@@ -1626,16 +1691,19 @@
     }
 
     function scrollCatalogToActiveItem(rowIndex, colIndex) {
-        const rowElements = dom.rowsWrapper.querySelectorAll('.category-row');
-        const activeRowEl = rowElements[rowIndex];
-        if (activeRowEl) {
-            const verticalOffset = Math.max(0, activeRowEl.offsetTop - 6);
-            dom.rowsWrapper.style.transform = `translate3d(0, -${verticalOffset}px, 0)`;
+        if (state.lastScrolledRow !== rowIndex) {
+            state.lastScrolledRow = rowIndex;
+            const activeRowEl = dom.rowsWrapper.children[rowIndex];
+            if (activeRowEl) {
+                const verticalOffset = Math.max(0, activeRowEl.offsetTop - 6);
+                dom.rowsWrapper.style.transform = `translate3d(0, -${verticalOffset}px, 0)`;
+            }
         }
 
         const trackEl = document.getElementById(`row-track-${rowIndex}`);
-        if (trackEl && state.categories[rowIndex]) {
-            const firstItem = state.categories[rowIndex].items[0];
+        const cat = state.categories[rowIndex];
+        if (trackEl && cat) {
+            const firstItem = cat.items[0];
             const cardWidth = (firstItem && firstItem.section === 'live') ? 258 : 192;
             const cardTotalWidth = cardWidth + 20;
             const viewportWidth = window.innerWidth - 112;
@@ -1645,7 +1713,9 @@
             if (colIndex >= visibleCardsCount - 1) {
                 firstVisibleCol = colIndex - (visibleCardsCount - 2);
             }
-            const maxCol = state.categories[rowIndex].items.length;
+            const totalRowCount = (cat.allItems && cat.allItems.length) ? cat.allItems.length : cat.items.length;
+            const hasSeeMore = totalRowCount > cat.items.length;
+            const maxCol = cat.items.length + (hasSeeMore ? 1 : 0);
             const maxOffsetCols = Math.max(0, maxCol - visibleCardsCount);
             firstVisibleCol = clamp(firstVisibleCol, 0, maxOffsetCols);
 
@@ -2870,6 +2940,7 @@
 
     function selectActiveProfile(profileId) {
         state.activeProfileId = profileId;
+        state.groupedCache = {};
         saveProfiles();
         applyActiveProfileToUI();
         closeProfileModal();
