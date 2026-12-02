@@ -56,7 +56,8 @@
     const MAX_CARDS_PER_ROW = 10;
     const ROW_PREVIEW_LIMIT = 10;
     const INITIAL_CARDS_PER_ROW = 11;
-    const CATGRID_PAGE_SIZE = 18; // 6 colunas x 3 linhas
+    const CATGRID_COLS = 8;
+    const CATGRID_PAGE_SIZE = 32; // 8 colunas x 4 linhas
     const OSK_KEYS = [
         'A','B','C','D','E','F','G','H','I','J','K','L','M',
         'N','O','P','Q','R','S','T','U','V','W','X','Y','Z',
@@ -144,6 +145,7 @@
         catGridZone: 'grid', // 'back' | 'grid' | 'footer'
         catGridIndex: 0,
         catGridFooterIndex: 1, // 0 = prev, 1 = next
+        playbackOrigin: 'catalog', // 'catalog' | 'catgrid'
 
         // Otimizacoes de performance (Cache, Debounce, O(1) Focus)
         groupedCache: {},
@@ -1750,6 +1752,13 @@
         addToContinueWatching(channel);
         const isVod = channel.section !== 'live';
 
+        if (state.mode !== 'player' && state.mode !== 'player_drawer') {
+            const catModal = document.getElementById('category-grid-modal');
+            state.playbackOrigin = (state.mode === 'catgrid' || (catModal && !catModal.classList.contains('hidden')))
+                ? 'catgrid'
+                : 'catalog';
+        }
+
         state.mode = 'player';
         state.activeChannel = channel;
         state.activeVariantIdx = variantIndex;
@@ -2287,23 +2296,45 @@
         openPlayer(ch, nextIdx);
     }
 
+    function getActivePlaybackCategoryAndList() {
+        if (state.playbackOrigin === 'catgrid' && state.catGridCategory) {
+            const all = (state.catGridCategory.allItems && state.catGridCategory.allItems.length)
+                ? state.catGridCategory.allItems
+                : (state.catGridCategory.items || []);
+            const currentIdx = clamp(state.catGridPage * CATGRID_PAGE_SIZE + state.catGridIndex, 0, Math.max(0, all.length - 1));
+            return { cat: state.catGridCategory, items: all, currentIdx, isGrid: true };
+        }
+        const r = state.rowIndex;
+        const cat = state.categories[r];
+        if (!cat) return null;
+        const all = (cat.allItems && cat.allItems.length) ? cat.allItems : (cat.items || []);
+        const currentIdx = clamp(state.colIndices[r] || 0, 0, Math.max(0, all.length - 1));
+        return { cat, items: all, currentIdx, isGrid: false, rowIndex: r };
+    }
+
     /**
-     * Zapping: Troca diretamente para o canal anterior ou próximo da categoria atual usando ▲ / ▼ no Player
+     * Zapping: Troca diretamente para o canal/filme anterior ou próximo da categoria completa usando CH+ / CH- ou ▲ / ▼
      */
     function zapChannelInPlayer(delta) {
-        if (state.categories.length === 0) return;
-        const r = state.rowIndex;
-        const items = state.categories[r].items;
-        if (!items || items.length <= 1) return;
+        const ctx = getActivePlaybackCategoryAndList();
+        if (!ctx || !ctx.items || ctx.items.length <= 1) return;
 
-        let nextCol = (state.colIndices[r] || 0) + delta;
-        if (nextCol < 0) nextCol = items.length - 1;
-        if (nextCol >= items.length) nextCol = 0;
-
-        const candidate = items[nextCol];
-        if (candidate && !isChannelLockedByParental(candidate) && !candidate.isSeriesGroup) {
-            state.colIndices[r] = nextCol;
-            openPlayer(candidate, 0);
+        const items = ctx.items;
+        let idx = ctx.currentIdx;
+        for (let step = 0; step < items.length; step++) {
+            idx = (idx + delta + items.length) % items.length;
+            const candidate = items[idx];
+            if (candidate && !isChannelLockedByParental(candidate) && !candidate.isSeriesGroup) {
+                if (ctx.isGrid) {
+                    state.catGridPage = Math.floor(idx / CATGRID_PAGE_SIZE);
+                    state.catGridIndex = idx % CATGRID_PAGE_SIZE;
+                    state.catGridZone = 'grid';
+                } else {
+                    state.colIndices[ctx.rowIndex] = clamp(idx, 0, Math.max(0, (ctx.cat.items || items).length - 1));
+                }
+                openPlayer(candidate, 0);
+                return;
+            }
         }
     }
 
@@ -2311,26 +2342,39 @@
      * Abre a Gaveta Lateral de Canais (Mini-Lista) pressionando Seta ◄ dentro do Player
      */
     function openPlayerChannelDrawer() {
-        if (state.categories.length === 0) return;
-        const r = state.rowIndex;
-        const cat = state.categories[r];
-        if (!cat) return;
+        const ctx = getActivePlaybackCategoryAndList();
+        if (!ctx || !ctx.cat) return;
+
+        const allItems = ctx.items;
+        const windowStart = Math.max(0, ctx.currentIdx - 40);
+        const windowEnd = Math.min(allItems.length, windowStart + 120);
+        const slice = allItems.slice(windowStart, windowEnd);
 
         state.mode = 'player_drawer';
-        state.drawerIndex = state.colIndices[r] || 0;
-        dom.drawerCategoryTitle.textContent = cat.title;
+        state.drawerIndex = clamp(ctx.currentIdx - windowStart, 0, Math.max(0, slice.length - 1));
+        state._drawerItemsSlice = slice;
+        state._drawerWindowStart = windowStart;
+        state._drawerIsGrid = ctx.isGrid;
+
+        dom.drawerCategoryTitle.textContent = ctx.cat.title;
         dom.drawerChannelList.innerHTML = '';
 
-        cat.items.forEach((ch, idx) => {
+        slice.forEach((ch, idx) => {
+            const globalIdx = windowStart + idx;
             const itemEl = document.createElement('div');
-            const isPlaying = state.activeChannel && state.activeChannel.name === ch.name;
+            const isPlaying = state.activeChannel && state.activeChannel.url === ch.url;
             itemEl.className = `drawer-ch-item ${isPlaying ? 'playing' : ''}`;
             itemEl.innerHTML = `
-                <span>${String(idx + 1).padStart(2, '0')}. ${escapeHtml(ch.name)}</span>
+                <span>${String(globalIdx + 1).padStart(2, '0')}. ${escapeHtml(ch.name)}</span>
                 <span>${isPlaying ? '▶ NO AR' : ''}</span>
             `;
             itemEl.addEventListener('click', () => {
-                state.colIndices[r] = idx;
+                if (ctx.isGrid) {
+                    state.catGridPage = Math.floor(globalIdx / CATGRID_PAGE_SIZE);
+                    state.catGridIndex = globalIdx % CATGRID_PAGE_SIZE;
+                } else {
+                    state.colIndices[ctx.rowIndex] = clamp(globalIdx, 0, Math.max(0, (ctx.cat.items || allItems).length - 1));
+                }
                 dom.playerChannelDrawer.classList.add('hidden');
                 openPlayer(ch, 0);
             });
@@ -2398,8 +2442,15 @@
         dom.playerScreen.classList.add('hidden');
         dom.playerScreen.setAttribute('aria-hidden', 'true');
 
-        state.mode = 'catalog';
-        buildCategoriesForActiveTab(true);
+        const catModal = document.getElementById('category-grid-modal');
+        if (state.playbackOrigin === 'catgrid' && state.catGridCategory && catModal && !catModal.classList.contains('hidden')) {
+            state.mode = 'catgrid';
+            state.catGridZone = 'grid';
+            renderCategoryGridPage();
+        } else {
+            state.mode = 'catalog';
+            buildCategoriesForActiveTab(true);
+        }
     }
 
     function triggerPlayerOverlay() {
@@ -3464,8 +3515,20 @@
                     return;
                 }
 
-                // state.catGridZone === 'grid' (6 colunas)
-                if (isRight) {
+                // state.catGridZone === 'grid' (8 colunas x 4 linhas = 32 por pagina)
+                if (isChUp) {
+                    if (state.catGridPage < totalPages - 1) {
+                        state.catGridPage++;
+                        state.catGridIndex = 0;
+                        renderCategoryGridPage();
+                    }
+                } else if (isChDown) {
+                    if (state.catGridPage > 0) {
+                        state.catGridPage--;
+                        state.catGridIndex = 0;
+                        renderCategoryGridPage();
+                    }
+                } else if (isRight) {
                     if (state.catGridIndex < pageItems.length - 1) {
                         state.catGridIndex++;
                         updateCatGridFocus();
@@ -3484,8 +3547,8 @@
                         renderCategoryGridPage();
                     }
                 } else if (isDown) {
-                    if (state.catGridIndex + 6 < pageItems.length) {
-                        state.catGridIndex += 6;
+                    if (state.catGridIndex + CATGRID_COLS < pageItems.length) {
+                        state.catGridIndex += CATGRID_COLS;
                         updateCatGridFocus();
                     } else {
                         state.catGridZone = 'footer';
@@ -3493,8 +3556,8 @@
                         updateCatGridFocus();
                     }
                 } else if (isUp) {
-                    if (state.catGridIndex - 6 >= 0) {
-                        state.catGridIndex -= 6;
+                    if (state.catGridIndex - CATGRID_COLS >= 0) {
+                        state.catGridIndex -= CATGRID_COLS;
                         updateCatGridFocus();
                     } else {
                         state.catGridZone = 'back';
@@ -3599,18 +3662,24 @@
                     closePlayerChannelDrawer();
                     return;
                 }
-                const r = state.rowIndex;
-                const maxItems = state.categories[r] ? state.categories[r].items.length : 0;
+                const slice = state._drawerItemsSlice || (state.categories[state.rowIndex] ? state.categories[state.rowIndex].items : []);
+                const maxItems = slice.length;
                 if (isUp && state.drawerIndex > 0) {
                     state.drawerIndex--;
                     applyVisualFocus();
                 } else if (isDown && state.drawerIndex < maxItems - 1) {
                     state.drawerIndex++;
                     applyVisualFocus();
-                } else if (isEnter && state.categories[r]) {
-                    const ch = state.categories[r].items[state.drawerIndex];
+                } else if (isEnter && maxItems > 0) {
+                    const ch = slice[state.drawerIndex];
                     if (ch) {
-                        state.colIndices[r] = state.drawerIndex;
+                        const globalIdx = (state._drawerWindowStart || 0) + state.drawerIndex;
+                        if (state._drawerIsGrid) {
+                            state.catGridPage = Math.floor(globalIdx / CATGRID_PAGE_SIZE);
+                            state.catGridIndex = globalIdx % CATGRID_PAGE_SIZE;
+                        } else {
+                            state.colIndices[state.rowIndex] = clamp(globalIdx, 0, Math.max(0, (state.categories[state.rowIndex].items || slice).length - 1));
+                        }
                         closePlayerChannelDrawer();
                         openPlayer(ch, 0);
                     }

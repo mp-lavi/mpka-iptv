@@ -2513,10 +2513,10 @@ html, body {
 .catgrid-items {
     flex: 1;
     display: grid;
-    grid-template-columns: repeat(6, 1fr);
-    grid-template-rows: repeat(3, 1fr);
-    gap: 16px;
-    padding: 22px 0;
+    grid-template-columns: repeat(8, 1fr);
+    grid-template-rows: repeat(4, 1fr);
+    gap: 12px;
+    padding: 16px 0;
     min-height: 0;
 }
 
